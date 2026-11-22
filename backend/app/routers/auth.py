@@ -4,8 +4,17 @@ from sqlalchemy.exc import IntegrityError
 
 from app.database.session import get_db
 from app.models.user import User
-from app.schemas.auth import UserRegister, UserLogin, UserResponse, TokenResponse
-from app.core.security import hash_password, verify_password, create_access_token
+from app.schemas.auth import (
+    UserRegister,
+    UserLogin,
+    UserResponse,
+    TokenResponse
+)
+from app.core.security import (
+    hash_password,
+    verify_password,
+    create_access_token
+)
 
 
 router = APIRouter(
@@ -23,20 +32,31 @@ def register_user(
     user_data: UserRegister,
     db: Session = Depends(get_db)
 ):
-    existing_user = db.query(User).filter(
+    existing_email = db.query(User).filter(
         User.email == user_data.email
     ).first()
 
-    if existing_user:
+    if existing_email:
         raise HTTPException(
             status_code=status.HTTP_409_CONFLICT,
             detail="Email is already registered."
+        )
+
+    existing_username = db.query(User).filter(
+        User.username == user_data.username
+    ).first()
+
+    if existing_username:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="Username is already taken."
         )
 
     hashed_password = hash_password(user_data.password)
 
     new_user = User(
         full_name=user_data.full_name,
+        username=user_data.username,
         email=user_data.email,
         password_hash=hashed_password,
         role=user_data.role
@@ -52,7 +72,7 @@ def register_user(
 
         raise HTTPException(
             status_code=status.HTTP_409_CONFLICT,
-            detail="Email is already registered."
+            detail="Email or username is already registered."
         )
 
     return new_user
