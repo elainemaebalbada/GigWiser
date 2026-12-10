@@ -4,3 +4,11 @@ from app.models.gig import Gig
 from app.models.bid import Bid
 from app.models.contract import Contract
 from app.models.payment import Payment
+from app.models.portfolio import PortfolioItem
+from app.models.contract_thread import ContractThread
+from app.models.contract_message import ContractMessage
+from app.models.contract_message_attachment import ContractMessageAttachment
+from app.models.payout import Payout
+from app.models.processed_webhook_event import ProcessedWebhookEvent
+from app.models.password_reset_token import PasswordResetToken
+from app.models.notification import Notification

@@ -19,6 +19,48 @@ import {
   SelectValue
 } from '@/components/ui/select'
 
+import {
+  onMounted,
+  onUnmounted,
+  reactive,
+  ref,
+  computed
+} from 'vue'
+
+declare global {
+  interface Window {
+    google?: {
+      accounts: {
+        id: {
+          initialize: (options: {
+            client_id: string
+            callback: (response: { credential: string }) => void
+          }) => void
+          renderButton: (
+            parent: HTMLElement,
+            options: Record<string, unknown>
+          ) => void
+        }
+      }
+    }
+
+    turnstile?: {
+      render: (
+        container: HTMLElement,
+        options: {
+          sitekey: string
+          theme: 'light'
+          callback: (token: string) => void
+          'expired-callback'?: () => void
+          'error-callback'?: () => void
+        }
+      ) => string
+      reset: (widgetId?: string) => void
+      remove: (widgetId: string) => void
+    }
+  }
+}
+
 const config = useRuntimeConfig()
 
 const form = reactive({
@@ -26,15 +68,107 @@ const form = reactive({
   username: '',
   email: '',
   password: '',
-  role: 'freelancer'
+  role: ''
 })
 
 const confirmPassword = ref('')
+const termsAccepted = ref(false)
 const showPassword = ref(false)
 const showConfirmPassword = ref(false)
 const loading = ref(false)
+const googleLoading = ref(false)
 const successMessage = ref('')
 const errorMessage = ref('')
+
+const googleButton = ref<HTMLElement | null>(null)
+const googleCredential = ref('')
+
+// CLOUDFLARE TURNSTILE
+
+const captchaContainer = ref<HTMLElement | null>(null)
+const captchaToken = ref('')
+const captchaWidgetId = ref<string | null>(null)
+
+function initializeTurnstile() {
+  if (
+    !window.turnstile ||
+    !captchaContainer.value ||
+    captchaWidgetId.value
+  ) {
+    return
+  }
+
+  captchaWidgetId.value = window.turnstile.render(
+    captchaContainer.value,
+    {
+      sitekey: config.public.turnstileSiteKey,
+      theme: 'light',
+
+      callback: (token) => {
+        captchaToken.value = token
+        errorMessage.value = ''
+      },
+
+      'expired-callback': () => {
+        captchaToken.value = ''
+        errorMessage.value =
+          'CAPTCHA verification expired. Please verify again.'
+      },
+
+      'error-callback': () => {
+        captchaToken.value = ''
+        errorMessage.value =
+          'CAPTCHA verification failed. Please try again.'
+      }
+    }
+  )
+}
+
+function loadTurnstileScript() {
+  if (window.turnstile) {
+    initializeTurnstile()
+    return
+  }
+
+  const existingScript = document.querySelector(
+    'script[src*="challenges.cloudflare.com/turnstile"]'
+  ) as HTMLScriptElement | null
+
+  if (existingScript) {
+    existingScript.addEventListener(
+      'load',
+      initializeTurnstile,
+      { once: true }
+    )
+    return
+  }
+
+  const script = document.createElement('script')
+
+  script.src =
+    'https://challenges.cloudflare.com/turnstile/v0/api.js?render=explicit'
+
+  script.async = true
+  script.defer = true
+  script.onload = initializeTurnstile
+
+  script.onerror = () => {
+    errorMessage.value =
+      'Unable to load CAPTCHA verification. Please refresh the page.'
+  }
+
+  document.head.appendChild(script)
+}
+
+function resetCaptcha() {
+  captchaToken.value = ''
+
+  if (window.turnstile && captchaWidgetId.value) {
+    window.turnstile.reset(captchaWidgetId.value)
+  }
+}
+
+// USERNAME AND PASSWORD VALIDATION
 
 const usernamePattern = /^[A-Za-z][A-Za-z0-9_]{2,29}$/
 
@@ -73,6 +207,8 @@ const passwordsMatch = computed(() =>
   confirmPassword.value.length > 0
 )
 
+// REGULAR REGISTRATION
+
 async function register() {
   errorMessage.value = ''
   successMessage.value = ''
@@ -92,6 +228,22 @@ async function register() {
     return
   }
 
+  if (!form.role) {
+    errorMessage.value = 'Please choose your account type.'
+    return
+  }
+
+  if (!termsAccepted.value) {
+    errorMessage.value =
+      'You must accept the Terms and Conditions and Privacy Policy.'
+    return
+  }
+
+  if (!captchaToken.value) {
+    errorMessage.value = 'Please complete the CAPTCHA verification.'
+    return
+  }
+
   loading.value = true
 
   try {
@@ -102,19 +254,13 @@ async function register() {
         username: form.username,
         email: form.email,
         password: form.password,
-        role: form.role
+        role: form.role,
+        terms_accepted: termsAccepted.value,
+        captcha_token: captchaToken.value
       }
     })
 
-    successMessage.value =
-      'Your account has been created successfully! You can now log in.'
-
-    form.full_name = ''
-    form.username = ''
-    form.email = ''
-    form.password = ''
-    form.role = 'freelancer'
-    confirmPassword.value = ''
+    await navigateTo('/login')
 
   } catch (error: any) {
     errorMessage.value =
@@ -124,8 +270,141 @@ async function register() {
 
   } finally {
     loading.value = false
+    resetCaptcha()
   }
 }
+
+// GOOGLE REGISTRATION
+
+async function registerWithGoogle() {
+  errorMessage.value = ''
+  successMessage.value = ''
+
+  if (!googleCredential.value) {
+    errorMessage.value = 'Please sign in with Google first.'
+    return
+  }
+
+  if (!usernameValid.value) {
+    errorMessage.value = 'Please enter a valid username.'
+    return
+  }
+
+  if (!form.role) {
+    errorMessage.value = 'Please choose your account type.'
+    return
+  }
+
+  if (!termsAccepted.value) {
+    errorMessage.value =
+      'You must accept the Terms and Conditions and Privacy Policy.'
+    return
+  }
+
+  if (!captchaToken.value) {
+    errorMessage.value = 'Please complete the CAPTCHA verification.'
+    return
+  }
+
+  googleLoading.value = true
+
+  try {
+    await $fetch(`${config.public.apiBase}/api/auth/google/register`, {
+      method: 'POST',
+      body: {
+        credential: googleCredential.value,
+        username: form.username,
+        role: form.role,
+        terms_accepted: termsAccepted.value,
+        captcha_token: captchaToken.value
+      }
+    })
+
+    await navigateTo('/login')
+
+  } catch (error: any) {
+    const detail = error.data?.detail
+
+    errorMessage.value =
+      Array.isArray(detail)
+        ? detail.map((item: any) => item.msg).join(' ')
+        : detail || 'Google registration failed. Please try again.'
+
+  } finally {
+    googleLoading.value = false
+    googleCredential.value = ''
+    resetCaptcha()
+  }
+}
+
+// GOOGLE SIGN-IN INITIALIZATION
+
+onMounted(() => {
+  function initializeGoogle() {
+    if (!window.google?.accounts?.id || !googleButton.value) {
+      errorMessage.value = 'Google Sign-In could not initialize.'
+      return
+    }
+
+    window.google.accounts.id.initialize({
+      client_id: config.public.googleClientId,
+
+      callback: (response) => {
+        googleCredential.value = response.credential
+        errorMessage.value = ''
+        successMessage.value = ''
+      }
+    })
+
+    const buttonWidth = Math.floor(
+      googleButton.value.getBoundingClientRect().width
+    )
+
+    window.google.accounts.id.renderButton(
+      googleButton.value,
+      {
+        theme: 'outline',
+        size: 'large',
+        text: 'signup_with',
+        shape: 'rectangular',
+        logo_alignment: 'left',
+        width: buttonWidth
+      }
+    )
+  }
+
+  function loadGoogleScript() {
+    if (window.google?.accounts?.id) {
+      initializeGoogle()
+      return
+    }
+
+    const script = document.createElement('script')
+
+    script.src = 'https://accounts.google.com/gsi/client'
+    script.async = true
+    script.onload = initializeGoogle
+
+    script.onerror = () => {
+      errorMessage.value =
+        'Unable to load Google Sign-In. Check your internet connection or browser extensions.'
+    }
+
+    document.head.appendChild(script)
+  }
+
+  requestAnimationFrame(() => {
+    loadGoogleScript()
+    loadTurnstileScript()
+  })
+})
+
+onUnmounted(() => {
+  if (window.turnstile && captchaWidgetId.value) {
+    window.turnstile.remove(captchaWidgetId.value)
+    captchaWidgetId.value = null
+  }
+})
 </script>
 
 <template>
@@ -165,7 +444,6 @@ async function register() {
     <!-- RIGHT REGISTRATION PANEL -->
     <section class="form-panel">
 
-      <!-- CENTERED LOGO -->
       <div class="form-top">
         <NuxtLink to="/" class="brand">
           <img
@@ -192,11 +470,157 @@ async function register() {
 
           <CardContent class="form-content">
 
-            <div class="form-divider">
-              <span>GET STARTED WITH YOUR DETAILS</span>
+            <!-- GOOGLE REGISTRATION BUTTON -->
+            <div
+              v-if="!googleCredential"
+              class="google-signin"
+            >
+              <div
+                ref="googleButton"
+                class="google-button-container"
+              ></div>
             </div>
 
-            <form @submit.prevent="register">
+            <!-- CLOUDFLARE TURNSTILE CAPTCHA -->
+            <div class="captcha-section">
+              <div
+                ref="captchaContainer"
+                class="captcha-container"
+              ></div>
+            </div>
+
+            <!-- GOOGLE REGISTRATION FORM -->
+            <form
+              v-if="googleCredential"
+              @submit.prevent="registerWithGoogle"
+            >
+
+              <div class="form-divider">
+                <span>COMPLETE YOUR GOOGLE REGISTRATION</span>
+              </div>
+
+              <p class="google-instruction">
+                Complete your account details to finish Google registration.
+              </p>
+
+              <!-- USERNAME -->
+              <div class="field">
+                <Label for="googleUsername">Username</Label>
+
+                <Input
+                  id="googleUsername"
+                  v-model="form.username"
+                  type="text"
+                  placeholder="e.g. alex_student"
+                  minlength="3"
+                  maxlength="30"
+                  autocomplete="username"
+                  required
+                  class="form-input"
+                />
+
+                <p class="field-hint">
+                  Start with a letter. Use letters, numbers, and underscores only.
+                  (3–30 characters)
+                </p>
+
+                <p
+                  v-if="form.username && !usernameValid"
+                  class="field-error"
+                >
+                  Invalid username format.
+                </p>
+              </div>
+
+              <!-- ACCOUNT ROLE -->
+              <div class="field">
+                <Label for="googleRole">I want to join as a</Label>
+
+                <Select v-model="form.role">
+                  <SelectTrigger id="googleRole" class="form-select">
+                    <SelectValue>
+                      {{ form.role === 'freelancer' ? 'Freelancer' : form.role === 'client' ? 'Client' : 'Choose a role' }}
+                    </SelectValue>
+                  </SelectTrigger>
+
+                  <SelectContent>
+                    <SelectItem value="freelancer">
+                      <span>
+                        <strong>Freelancer</strong><span class="text-muted-foreground"> — I offer services</span>
+                      </span>
+                    </SelectItem>
+
+                    <SelectItem value="client">
+                      <span>
+                        <strong>Client</strong><span class="text-muted-foreground"> — I need a service</span>
+                      </span>
+                    </SelectItem>
+                  </SelectContent>
+                </Select>
+              </div>
+
+              <!-- TERMS AND PRIVACY -->
+              <div class="terms-field">
+                <label for="googleTerms" class="terms-label">
+                  <input
+                    id="googleTerms"
+                    v-model="termsAccepted"
+                    type="checkbox"
+                    required
+                    class="terms-checkbox"
+                  />
+
+                  <span>
+                    I have read and agree to GigWiser's
+                    <NuxtLink to="/terms" class="terms-link">
+                      Terms of Service
+                    </NuxtLink>
+                    and
+                    <NuxtLink to="/privacy" class="terms-link">
+                      Privacy Policy
+                    </NuxtLink>.
+                  </span>
+                </label>
+              </div>
+
+              <!-- ERROR MESSAGE -->
+              <div
+                v-if="errorMessage"
+                class="message error-message"
+                role="alert"
+              >
+                {{ errorMessage }}
+              </div>
+
+              <!-- SUCCESS MESSAGE -->
+              <div
+                v-if="successMessage"
+                class="message success-message"
+                role="status"
+              >
+                {{ successMessage }}
+              </div>
+
+              <!-- SUBMIT -->
+              <Button
+                type="submit"
+                class="submit-button"
+                :disabled="googleLoading"
+              >
+                {{ googleLoading ? 'Creating account...' : 'Complete Registration' }}
+              </Button>
+
+            </form>
+
+            <!-- REGULAR REGISTRATION FORM -->
+            <form
+              v-else
+              @submit.prevent="register"
+            >
+
+              <div class="form-divider">
+                <span>OR REGISTER WITH EMAIL</span>
+              </div>
 
               <!-- FULL NAME -->
               <div class="field">
@@ -352,19 +776,49 @@ async function register() {
 
                 <Select v-model="form.role">
                   <SelectTrigger id="role" class="form-select">
-                    <SelectValue placeholder="Choose your account type" />
+                    <SelectValue>
+                      {{ form.role === 'freelancer' ? 'Freelancer' : form.role === 'client' ? 'Client' : 'Choose a role' }}
+                    </SelectValue>
                   </SelectTrigger>
 
                   <SelectContent>
                     <SelectItem value="freelancer">
-                      Freelancer
+                      <span>
+                        <strong>Freelancer</strong><span class="text-muted-foreground"> — I offer services</span>
+                      </span>
                     </SelectItem>
 
                     <SelectItem value="client">
-                      Client
+                      <span>
+                        <strong>Client</strong><span class="text-muted-foreground"> — I need a service</span>
+                      </span>
                     </SelectItem>
                   </SelectContent>
                 </Select>
+              </div>
+
+              <!-- TERMS AND PRIVACY -->
+              <div class="terms-field">
+                <label for="termsAccepted" class="terms-label">
+                  <input
+                    id="termsAccepted"
+                    v-model="termsAccepted"
+                    type="checkbox"
+                    required
+                    class="terms-checkbox"
+                  />
+
+                  <span>
+                    I have read and agree to GigWiser's
+                    <NuxtLink to="/terms" class="terms-link">
+                      Terms of Service
+                    </NuxtLink>
+                    and
+                    <NuxtLink to="/privacy" class="terms-link">
+                      Privacy Policy
+                    </NuxtLink>.
+                  </span>
+                </label>
               </div>
 
               <!-- ERROR MESSAGE -->
@@ -392,10 +846,10 @@ async function register() {
                 :disabled="loading"
               >
                 {{ loading ? 'Creating account...' : 'Create Account' }}
-                <span v-if="!loading">→</span>
               </Button>
 
             </form>
+
           </CardContent>
 
           <!-- FOOTER -->
@@ -403,11 +857,6 @@ async function register() {
             <p class="form-footer">
               Already have an account?
               <NuxtLink to="/login">Log in</NuxtLink>
-            </p>
-
-            <p class="legal-text">
-              By continuing, you agree to GigWiser's Terms of Service and
-              Privacy Policy.
             </p>
           </CardFooter>
 
@@ -595,7 +1044,7 @@ async function register() {
   background: #ffffff;
 }
 
-/* CENTERED LOGO */
+/* LOGO */
 
 .form-top {
   display: flex;
@@ -632,7 +1081,7 @@ async function register() {
 
 .form-card {
   width: 100%;
-  max-width: 470px;
+  max-width: 400px;
   padding: 0;
   border: none;
   border-radius: 0;
@@ -640,7 +1089,7 @@ async function register() {
   box-shadow: none;
 }
 
-/* CENTERED HEADING */
+/* HEADER */
 
 .form-header {
   padding: 0;
@@ -688,6 +1137,43 @@ async function register() {
   flex: 1;
   height: 1px;
   background: #dce2eb;
+}
+
+/* GOOGLE REGISTRATION */
+
+.google-signin {
+  width: 100%;
+  margin: 22px 0;
+}
+
+.google-button-container {
+  display: block;
+  width: 100%;
+  min-height: 40px;
+}
+
+.google-instruction {
+  margin: 15px 0 20px;
+  color: #68758a;
+  font-size: 11px;
+  line-height: 1.6;
+  text-align: center;
+}
+
+/* CLOUDFLARE TURNSTILE CAPTCHA */
+
+.captcha-section {
+  display: flex;
+  justify-content: center;
+  width: 100%;
+  margin: 18px 0;
+}
+
+.captcha-container {
+  display: flex;
+  justify-content: center;
+  width: 100%;
+  min-height: 65px;
 }
 
 /* INPUT FIELDS */
@@ -886,12 +1372,54 @@ async function register() {
   text-decoration: underline;
 }
 
-.legal-text {
-  margin: 15px 0 0;
-  color: #788397;
-  text-align: center;
-  font-size: 9px;
+/* INPUT FOCUS EFFECT */
+
+.form-input:focus,
+.form-select:focus {
+  outline: none;
+  border-color: #2563eb !important;
+  box-shadow: 0 0 0 3px rgba(37, 99, 235, 0.13) !important;
+  transition: all 0.2s ease;
+}
+
+.form-input,
+.form-select {
+  transition: border-color 0.2s ease, box-shadow 0.2s ease;
+}
+
+/* TERMS AND PRIVACY AGREEMENT */
+
+.terms-field {
+  margin: 5px 0 18px;
+}
+
+.terms-label {
+  display: flex;
+  align-items: flex-start;
+  gap: 9px;
+  color: #68758a;
+  font-size: 10px;
   line-height: 1.6;
+  cursor: pointer;
+}
+
+.terms-checkbox {
+  width: 14px;
+  height: 14px;
+  flex: 0 0 14px;
+  margin-top: 1px;
+  accent-color: #2563eb;
+  cursor: pointer;
+}
+
+.terms-link {
+  color: #2563eb;
+  font-weight: 700;
+  text-decoration: none;
+}
+
+.terms-link:hover {
+  text-decoration: underline;
 }
 
 /* TABLET */
@@ -967,7 +1495,7 @@ async function register() {
   }
 
   .form-card {
-    max-width: 490px;
+    max-width: 400px;
     margin: 0 auto;
   }
 
@@ -993,22 +1521,5 @@ async function register() {
   .requirements {
     gap: 6px;
   }
-}
-
-/* Your existing CSS above */
-
-/* Input focus effect */
-.form-input:focus,
-.form-select:focus {
-  outline: none;
-  border-color: #2563eb !important;
-  box-shadow: 0 0 0 3px rgba(37, 99, 235, 0.13) !important;
-  transition: all 0.2s ease;
-}
-
-/* Smooth transition */
-.form-input,
-.form-select {
-  transition: border-color 0.2s ease, box-shadow 0.2s ease;
 }
 </style>

@@ -1,3 +1,4 @@
+
 import tailwindcss from '@tailwindcss/vite'
 
 export default defineNuxtConfig({
@@ -7,7 +8,16 @@ export default defineNuxtConfig({
     enabled: true
   },
 
+  experimental: {
+    appManifest: false
+  },
+
   vite: {
+    server: {
+      allowedHosts: [
+        'guitars-jade-montana-anti.trycloudflare.com'
+      ]
+    },
     plugins: [
       tailwindcss()
     ]
@@ -38,13 +48,15 @@ export default defineNuxtConfig({
           href: 'https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=Plus+Jakarta+Sans:wght@400;500;600;700;800&display=swap',
           rel: 'stylesheet'
         }
-      ]
+      ],
     }
   },
 
   runtimeConfig: {
     public: {
-      apiBase: 'http://127.0.0.1:8002'
+      apiBase: 'https://sleeve-bannister-paramedic.ngrok-free.dev',
+      googleClientId: '',
+      turnstileSiteKey: ''
     }
   },
 

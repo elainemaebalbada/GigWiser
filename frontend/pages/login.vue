@@ -10,10 +10,46 @@ import {
   CardTitle
 } from '@/components/ui/card'
 
-import { reactive, ref } from 'vue'
+import { reactive, ref, onMounted, onUnmounted } from 'vue'
+
+declare global {
+  interface Window {
+    google?: {
+      accounts: {
+        id: {
+          initialize: (options: {
+            client_id: string
+            callback: (response: { credential: string }) => void
+          }) => void
+          renderButton: (
+            parent: HTMLElement,
+            options: Record<string, unknown>
+          ) => void
+        }
+      }
+    }
+
+    turnstile?: {
+      render: (
+        container: HTMLElement,
+        options: {
+          sitekey: string
+          theme: 'light'
+          callback: (token: string) => void
+          'expired-callback'?: () => void
+          'error-callback'?: () => void
+        }
+      ) => string
+      reset: (widgetId?: string) => void
+      remove: (widgetId: string) => void
+    }
+  }
+}
 
 const config = useRuntimeConfig()
 const token = useCookie<string | null>('gigwiser_token')
+
+const { fetchCurrentUser, currentUser } = useAuth()
 
 const form = reactive({
   email: '',
@@ -21,15 +57,91 @@ const form = reactive({
 })
 
 const loading = ref(false)
+const googleLoading = ref(false)
 const errorMessage = ref('')
-const successMessage = ref('')
-const currentUser = ref<any>(null)
-const isLoggedIn = ref(false)
 const showPassword = ref(false)
+
+const googleButton = ref<HTMLElement | null>(null)
+const captchaContainer = ref<HTMLElement | null>(null)
+
+const captchaToken = ref('')
+const googleCredential = ref('')
+const captchaWidgetId = ref<string | null>(null)
+
+// CAPTCHA FUNCTIONS
+
+function resetCaptcha() {
+  captchaToken.value = ''
+
+  if (window.turnstile && captchaWidgetId.value) {
+    window.turnstile.reset(captchaWidgetId.value)
+  }
+}
+
+function initializeTurnstile() {
+  if (
+    !window.turnstile ||
+    !captchaContainer.value ||
+    captchaWidgetId.value
+  ) {
+    return
+  }
+
+  captchaWidgetId.value = window.turnstile.render(
+    captchaContainer.value,
+    {
+      sitekey: config.public.turnstileSiteKey,
+      theme: 'light',
+
+      callback: (captchaResponse) => {
+        captchaToken.value = captchaResponse
+
+        if (googleCredential.value) {
+          void googleLogin(googleCredential.value)
+        }
+      },
+
+      'expired-callback': () => {
+        captchaToken.value = ''
+        errorMessage.value = 'CAPTCHA expired. Please verify again.'
+      },
+
+      'error-callback': () => {
+        captchaToken.value = ''
+        errorMessage.value =
+          'CAPTCHA verification encountered an error. Please try again.'
+      },
+    },
+  )
+}
+
+function loadTurnstile() {
+  if (window.turnstile) {
+    initializeTurnstile()
+    return
+  }
+
+  const script = document.createElement('script')
+
+  script.src =
+    'https://challenges.cloudflare.com/turnstile/v0/api.js?render=explicit'
+  script.async = true
+  script.defer = true
+
+  script.onload = initializeTurnstile
+
+  script.onerror = () => {
+    errorMessage.value =
+      'Unable to load CAPTCHA. Please refresh the page.'
+  }
+
+  document.head.appendChild(script)
+}
+
+// EMAIL AND PASSWORD LOGIN
 
 async function login() {
   errorMessage.value = ''
-  successMessage.value = ''
 
   if (!form.email.trim()) {
     errorMessage.value = 'Please enter your email address.'
@@ -38,6 +150,11 @@ async function login() {
 
   if (!form.password) {
     errorMessage.value = 'Please enter your password.'
+    return
+  }
+
+  if (!captchaToken.value) {
+    errorMessage.value = 'Please complete the CAPTCHA verification.'
     return
   }
 
@@ -51,30 +168,21 @@ async function login() {
         body: {
           email: form.email.trim(),
           password: form.password,
+          captcha_token: captchaToken.value,
         },
       },
     )
 
     token.value = response.access_token
 
-    const user = await $fetch<any>(
-      `${config.public.apiBase}/api/auth/me`,
-      {
-        headers: {
-          Authorization: `Bearer ${token.value}`,
-        },
-      },
-    )
-
-    currentUser.value = user
-    isLoggedIn.value = true
-    successMessage.value = 'You have successfully logged in.'
+    await fetchCurrentUser()
+      await navigateTo(
+        currentUser.value?.role === 'admin'
+          ? '/admin'
+          : '/dashboard'
+      )
 
   } catch (error: any) {
-    token.value = null
-    currentUser.value = null
-    isLoggedIn.value = false
-
     const detail = error?.data?.detail
 
     errorMessage.value = Array.isArray(detail)
@@ -83,21 +191,131 @@ async function login() {
 
   } finally {
     loading.value = false
+    resetCaptcha()
   }
 }
 
-function logout() {
-  token.value = null
-  currentUser.value = null
-  isLoggedIn.value = false
+// GOOGLE LOGIN
 
-  form.email = ''
-  form.password = ''
+async function googleLogin(credential: string) {
+  if (!captchaToken.value) {
+    googleCredential.value = credential
+    errorMessage.value =
+      'Please complete the CAPTCHA verification to continue with Google.'
+    return
+  }
 
-  showPassword.value = false
   errorMessage.value = ''
-  successMessage.value = ''
+  googleLoading.value = true
+
+  try {
+    const response = await $fetch<any>(
+      `${config.public.apiBase}/api/auth/google/login`,
+      {
+        method: 'POST',
+        body: {
+          credential,
+          captcha_token: captchaToken.value,
+        },
+      },
+    )
+
+    token.value = response.access_token
+
+    await fetchCurrentUser()
+
+    await navigateTo(
+      currentUser.value?.role === 'admin'
+        ? '/admin'
+        : '/dashboard'
+    )
+
+    await fetchCurrentUser()
+    await navigateTo('/dashboard')
+
+  } catch (error: any) {
+    const detail = error?.data?.detail
+
+    if (error?.statusCode === 404) {
+      errorMessage.value =
+        'No GigWiser account found for this Google account. Please register first.'
+    } else {
+      errorMessage.value = Array.isArray(detail)
+        ? detail.map((item: any) => item.msg).join(' ')
+        : detail || 'Google Sign-In failed. Please try again.'
+    }
+
+  } finally {
+    googleLoading.value = false
+    googleCredential.value = ''
+    resetCaptcha()
+  }
 }
+
+// GOOGLE SIGN-IN INITIALIZATION
+
+onMounted(() => {
+  loadTurnstile()
+
+  function initializeGoogle() {
+    if (!window.google?.accounts?.id || !googleButton.value) {
+      errorMessage.value = 'Google Sign-In could not initialize.'
+      return
+    }
+
+    window.google.accounts.id.initialize({
+      client_id: config.public.googleClientId,
+
+      callback: (response) => {
+        void googleLogin(response.credential)
+      },
+    })
+
+    window.google.accounts.id.renderButton(
+      googleButton.value,
+      {
+        theme: 'outline',
+        size: 'large',
+        text: 'continue_with',
+        shape: 'rectangular',
+        logo_alignment: 'left',
+        width: Math.floor(
+          googleButton.value.getBoundingClientRect().width
+        ),
+      },
+    )
+  }
+
+  if (window.google?.accounts?.id) {
+    initializeGoogle()
+    return
+  }
+
+  const script = document.createElement('script')
+
+  script.src = 'https://accounts.google.com/gsi/client'
+  script.async = true
+
+  script.onload = () => {
+    initializeGoogle()
+  }
+
+  script.onerror = () => {
+    errorMessage.value =
+      'Unable to load Google Sign-In. Check your internet connection or browser extensions.'
+  }
+
+  document.head.appendChild(script)
+})
+
+// CLEANUP
+
+onUnmounted(() => {
+  if (window.turnstile && captchaWidgetId.value) {
+    window.turnstile.remove(captchaWidgetId.value)
+    captchaWidgetId.value = null
+  }
+})
 </script>
 
 <template>
@@ -155,59 +373,18 @@ function logout() {
           <!-- FORM HEADER -->
           <CardHeader class="form-header">
             <CardTitle class="form-title">
-              {{ isLoggedIn ? 'Welcome!' : 'Welcome back' }}
+              Welcome back
             </CardTitle>
 
             <p class="form-subtitle">
-              {{
-                isLoggedIn
-                  ? 'You are now signed in to your GigWiser account.'
-                  : 'Sign in to continue to your account.'
-              }}
+              Sign in to continue to your account.
             </p>
           </CardHeader>
 
           <CardContent class="form-content">
 
-            <!-- LOGGED-IN VIEW -->
-            <div v-if="isLoggedIn" class="logged-in-content">
-
-              <div class="success-icon">
-                <span>✓</span>
-              </div>
-
-              <div class="account-details">
-                <p class="account-label">SIGNED IN AS</p>
-
-                <p class="account-name">
-                  {{ currentUser?.full_name || currentUser?.name || 'User' }}
-                </p>
-
-                <p class="account-email">
-                  {{ currentUser?.email }}
-                </p>
-              </div>
-
-              <div class="message success-message">
-                {{ successMessage }}
-              </div>
-
-              <Button
-                type="button"
-                class="submit-button"
-                @click="logout"
-              >
-                Log Out
-              </Button>
-
-            </div>
-
             <!-- LOGIN FORM -->
-            <form v-else @submit.prevent="login">
-
-              <div class="form-divider">
-                <span>ACCOUNT LOGIN</span>
-              </div>
+            <form @submit.prevent="login">
 
               <!-- EMAIL -->
               <div class="field">
@@ -226,7 +403,13 @@ function logout() {
 
               <!-- PASSWORD -->
               <div class="field">
-                <Label for="password">Password</Label>
+                <div class="password-label-row">
+                  <Label for="password">Password</Label>
+
+                  <NuxtLink to="/forgot-password">
+                    Forgot Password?
+                  </NuxtLink>
+                </div>
 
                 <div class="password-wrapper">
                   <Input
@@ -251,6 +434,14 @@ function logout() {
                 </div>
               </div>
 
+              <!-- TURNSTILE CAPTCHA -->
+              <div class="captcha-section">
+                <div
+                  ref="captchaContainer"
+                  class="captcha-container"
+                ></div>
+              </div>
+
               <!-- ERROR MESSAGE -->
               <div
                 v-if="errorMessage"
@@ -260,37 +451,47 @@ function logout() {
                 {{ errorMessage }}
               </div>
 
-              <!-- SUCCESS MESSAGE -->
-              <div
-                v-if="successMessage"
-                class="message success-message"
-                role="status"
-              >
-                {{ successMessage }}
-              </div>
-
-              <!-- SUBMIT BUTTON -->
+              <!-- SIGN IN BUTTON -->
               <Button
                 type="submit"
                 class="submit-button"
-                :disabled="loading"
+                :disabled="loading || googleLoading"
               >
                 {{ loading ? 'Signing in...' : 'Sign In' }}
               </Button>
+
+              <!-- OR SEPARATOR -->
+              <div class="form-divider">
+                <span>OR</span>
+              </div>
+
+              <!-- GOOGLE SIGN-IN -->
+              <div class="google-signin">
+                <div
+                  ref="googleButton"
+                  class="google-button-container"
+                ></div>
+
+                <p v-if="googleLoading" class="google-loading">
+                  Continuing with Google...
+                </p>
+              </div>
 
             </form>
           </CardContent>
 
           <!-- FOOTER -->
-          <CardFooter v-if="!isLoggedIn" class="form-footer-section">
+          <CardFooter class="form-footer-section">
             <p class="form-footer">
               Don't have an account?
               <NuxtLink to="/register">Create an account</NuxtLink>
             </p>
 
             <p class="legal-text">
-              By continuing, you agree to GigWiser's Terms of Service and
-              Privacy Policy.
+              By continuing, you agree to GigWiser's
+              <NuxtLink to="/terms">Terms of Service</NuxtLink>
+              and
+              <NuxtLink to="/privacy">Privacy Policy</NuxtLink>.
             </p>
           </CardFooter>
 
@@ -516,7 +717,7 @@ function logout() {
 
 .form-card {
   width: 100%;
-  max-width: 470px;
+  max-width: 400px;
   padding: 0;
   border: none;
   border-radius: 0;
@@ -557,13 +758,19 @@ function logout() {
 .form-divider {
   display: flex;
   align-items: center;
+  justify-content: center;
   gap: 12px;
+  width: 100%;
   margin: 25px 0 22px;
   color: #68758a;
-  font-size: 9px;
+  font-size: 10px;
   font-weight: 700;
   letter-spacing: 0.7px;
   text-align: center;
+}
+
+.form-divider span {
+  flex-shrink: 0;
 }
 
 .form-divider::before,
@@ -572,6 +779,46 @@ function logout() {
   flex: 1;
   height: 1px;
   background: #dce2eb;
+}
+
+/* GOOGLE SIGN-IN */
+
+.google-signin {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  width: 100%;
+  margin-top: 0;
+}
+
+.google-button-container {
+  display: flex;
+  justify-content: center;
+  width: 100%;
+  min-height: 40px;
+}
+
+.google-loading {
+  margin-top: 8px;
+  color: #68758a;
+  font-size: 10px;
+}
+
+/* CAPTCHA */
+
+.captcha-section {
+  display: flex;
+  justify-content: center;
+  width: 100%;
+  margin-top: 0;
+  margin-bottom: 17px;
+}
+
+.captcha-container {
+  display: flex;
+  justify-content: center;
+  width: 100%;
+  min-height: 65px;
 }
 
 /* INPUT FIELDS */
@@ -634,6 +881,30 @@ function logout() {
   font-weight: 700;
 }
 
+/* PASSWORD LABEL AND FORGOT PASSWORD */
+
+.password-label-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  margin-bottom: 7px;
+}
+
+.password-label-row label {
+  margin-bottom: 0;
+}
+
+.password-label-row a {
+  color: #2563eb;
+  font-size: 10px;
+  font-weight: 700;
+  text-decoration: none;
+}
+
+.password-label-row a:hover {
+  text-decoration: underline;
+}
+
 /* MESSAGES */
 
 .message {
@@ -647,11 +918,6 @@ function logout() {
 .error-message {
   background: #fff1f1;
   color: #b42323;
-}
-
-.success-message {
-  background: #ecfdf3;
-  color: #167344;
 }
 
 /* BUTTON */
@@ -714,49 +980,14 @@ function logout() {
   line-height: 1.6;
 }
 
-/* LOGGED-IN VIEW */
-
-.logged-in-content {
-  width: 100%;
-  text-align: center;
-}
-
-.success-icon {
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  width: 58px;
-  height: 58px;
-  margin: 0 auto 22px;
-  border-radius: 50%;
-  background: #dcfce7;
-  color: #15803d;
-  font-size: 26px;
+.legal-text a {
+  color: #2563eb;
   font-weight: 600;
+  text-decoration: none;
 }
 
-.account-details {
-  margin-bottom: 22px;
-}
-
-.account-label {
-  margin-bottom: 8px;
-  color: #94a3b8;
-  font-size: 9px;
-  font-weight: 700;
-  letter-spacing: 1.5px;
-}
-
-.account-name {
-  color: #172b52;
-  font-size: 17px;
-  font-weight: 700;
-}
-
-.account-email {
-  margin-top: 5px;
-  color: #64748b;
-  font-size: 11px;
+.legal-text a:hover {
+  text-decoration: underline;
 }
 
 /* INPUT FOCUS */
@@ -840,7 +1071,7 @@ function logout() {
   }
 
   .form-card {
-    max-width: 490px;
+    max-width: 400px;
     margin: 0 auto;
   }
 

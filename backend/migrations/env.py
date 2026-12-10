@@ -5,7 +5,7 @@ from alembic import context
 
 from app.core.config import settings
 from app.database.base import Base
-from app.models import User
+import app.models
 
 
 config = context.config
@@ -19,7 +19,7 @@ config.set_main_option(
     settings.database_url.replace("%", "%%")
 )
 
-# SQLAlchemy model metadata
+# Load all SQLAlchemy model metadata
 target_metadata = Base.metadata
 
 

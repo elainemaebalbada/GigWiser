@@ -1,38 +1,70 @@
 from fastapi import FastAPI, HTTPException, Depends
 from fastapi.middleware.cors import CORSMiddleware
+from slowapi import _rate_limit_exceeded_handler
+from slowapi.errors import RateLimitExceeded
 from sqlalchemy import text
 from sqlalchemy.orm import Session
 
 from app.database.session import get_db
-from app.routers import auth, profile, gig, admin, bid, contract, payment
-from app.core.dependencies import get_current_user, require_roles
-from app.models.user import User
+from app.core.limiter import limiter
+from app.routers import (
+    auth,
+    profile,
+    gig,
+    admin,
+    bid,
+    contract,
+    contract_thread,
+    payment,
+    location,
+    payout,
+    notification,
+)
+
+from app.routers.xendit_webhook import (
+    router as xendit_webhook_router,
+)
 
 
 app = FastAPI(
     title="GigWiser API",
     description="Backend API for the Student Gig and Freelance Marketplace",
-    version="1.0.0"
+    version="1.0.0",
 )
 
 
-# Register API routers
+# RATE LIMITING CONFIGURATION
+app.state.limiter = limiter
+app.add_exception_handler(
+    RateLimitExceeded,
+    _rate_limit_exceeded_handler,
+)
+
+
+# REGISTER API ROUTERS
 app.include_router(auth.router)
 app.include_router(profile.router)
 app.include_router(gig.router)
 app.include_router(admin.router)
+app.include_router(payout.router)
+app.include_router(payout.freelancer_router)
 app.include_router(bid.router)
 app.include_router(contract.router)
+app.include_router(contract_thread.router)
 app.include_router(payment.router)
+app.include_router(location.router)
+app.include_router(xendit_webhook_router)
+app.include_router(notification.router)
 
-# Allow the Nuxt frontend to communicate with the backend
+# CORS CONFIGURATION
 app.add_middleware(
     CORSMiddleware,
     allow_origins=[
         "http://localhost:3000",
         "http://127.0.0.1:3000",
         "http://localhost:3001",
-        "http://127.0.0.1:3001"
+        "http://127.0.0.1:3001",
+        "https://reading-connecticut-strength-determination.trycloudflare.com",
     ],
     allow_credentials=True,
     allow_methods=["*"],
@@ -40,49 +72,30 @@ app.add_middleware(
 )
 
 
+# HOME
 @app.get("/")
 def home():
     return {
         "message": "Welcome to GigWiser API!",
-        "status": "running"
+        "status": "running",
     }
 
 
+# DATABASE HEALTH CHECK
 @app.get("/health/database")
-def database_health(db: Session = Depends(get_db)):
+def database_health(
+    db: Session = Depends(get_db),
+):
     try:
         db.execute(text("SELECT 1"))
 
         return {
             "database": "connected",
-            "message": "Successfully connected to Supabase PostgreSQL!"
+            "message": "Successfully connected to Supabase PostgreSQL!",
         }
 
     except Exception:
         raise HTTPException(
             status_code=503,
-            detail="Database connection failed."
+            detail="Database connection failed.",
         )
-
-
-@app.get("/api/auth/me")
-def get_my_profile(
-    current_user: User = Depends(get_current_user)
-):
-    return {
-        "id": current_user.id,
-        "full_name": current_user.full_name,
-        "email": current_user.email,
-        "role": current_user.role
-    }
-
-
-@app.get("/api/admin/dashboard")
-def admin_dashboard(
-    current_user: User = Depends(require_roles("admin"))
-):
-    return {
-        "message": "Welcome to the Admin Dashboard!",
-        "admin": current_user.full_name,
-        "role": current_user.role
-    }
