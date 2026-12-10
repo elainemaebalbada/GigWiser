@@ -1,7 +1,16 @@
 from datetime import datetime
 from decimal import Decimal
 
-from sqlalchemy import DateTime, ForeignKey, Numeric, String, Text, func
+from sqlalchemy import (
+    CheckConstraint,
+    DateTime,
+    ForeignKey,
+    Numeric,
+    String,
+    Text,
+    UniqueConstraint,
+    func,
+)
 from sqlalchemy.orm import Mapped, mapped_column
 
 from app.database.base import Base
@@ -10,48 +19,60 @@ from app.database.base import Base
 class Bid(Base):
     __tablename__ = "bids"
 
+    __table_args__ = (
+        UniqueConstraint(
+            "gig_id",
+            "freelancer_id",
+            name="uq_bid_gig_freelancer",
+        ),
+        CheckConstraint(
+            "proposed_price > 0",
+            name="ck_bids_proposed_price_positive",
+        ),
+    )
+
     id: Mapped[int] = mapped_column(
         primary_key=True,
-        index=True
+        index=True,
     )
 
     gig_id: Mapped[int] = mapped_column(
         ForeignKey("gigs.id", ondelete="CASCADE"),
         nullable=False,
-        index=True
+        index=True,
     )
 
     freelancer_id: Mapped[int] = mapped_column(
         ForeignKey("users.id", ondelete="CASCADE"),
         nullable=False,
-        index=True
+        index=True,
     )
 
     proposed_price: Mapped[Decimal] = mapped_column(
         Numeric(10, 2),
-        nullable=False
+        nullable=False,
     )
 
     proposal: Mapped[str] = mapped_column(
         Text,
-        nullable=False
+        nullable=False,
     )
 
     status: Mapped[str] = mapped_column(
         String(20),
         nullable=False,
-        default="pending"
+        default="pending",
     )
 
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True),
         server_default=func.now(),
-        nullable=False
+        nullable=False,
     )
 
     updated_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True),
         server_default=func.now(),
         onupdate=func.now(),
-        nullable=False
+        nullable=False,
     )
