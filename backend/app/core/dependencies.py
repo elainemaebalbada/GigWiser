@@ -28,6 +28,7 @@ def get_current_user(
     try:
         payload = decode_access_token(credentials.credentials)
         user_id = int(payload.get("sub"))
+        token_version = int(payload.get("ver", 0))
 
     except (jwt.InvalidTokenError, ValueError, TypeError):
         raise HTTPException(
@@ -45,6 +46,13 @@ def get_current_user(
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED,
             detail="User not found.",
+            headers={"WWW-Authenticate": "Bearer"}
+        )
+
+    if token_version != user.token_version:
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="This session is no longer valid. Please log in again.",
             headers={"WWW-Authenticate": "Bearer"}
         )
 
