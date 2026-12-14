@@ -47,6 +47,7 @@ declare global {
 }
 
 const config = useRuntimeConfig()
+const apiBase = config.public.apiBase.trim().replace(/\/+$/, '')
 const token = useCookie<string | null>('gigwiser_token')
 
 const { fetchCurrentUser, currentUser } = useAuth()
@@ -162,7 +163,7 @@ async function login() {
 
   try {
     const response = await $fetch<any>(
-      `${config.public.apiBase}/api/auth/login`,
+      `${apiBase}/api/auth/login`,
       {
         method: 'POST',
         body: {
@@ -210,7 +211,7 @@ async function googleLogin(credential: string) {
 
   try {
     const response = await $fetch<any>(
-      `${config.public.apiBase}/api/auth/google/login`,
+      `${apiBase}/api/auth/google/login`,
       {
         method: 'POST',
         body: {
