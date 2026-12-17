@@ -437,6 +437,10 @@ def process_payout(
     contract.status = "paid_out"
     contract.paid_out_at = paid_at
 
+    gig = db.get(Gig, contract.gig_id)
+    if gig is not None:
+        gig.status = "completed"
+
     try:
         db.add(payout)
 

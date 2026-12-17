@@ -374,8 +374,13 @@ const currentProgressIndex = computed(() => {
 })
 
 
+function isStepComplete(index: number) {
+  return index < currentProgressIndex.value
+    || (contract.value?.status === 'paid_out' && index === currentProgressIndex.value)
+}
+
 function getStepClass(index: number) {
-  if (index < currentProgressIndex.value) return 'step-complete'
+  if (isStepComplete(index)) return 'step-complete'
   if (index === currentProgressIndex.value) return 'step-current'
   return 'step-pending'
 }
@@ -544,7 +549,7 @@ function getBidStatusClass(status: string) {
               >
                 <div class="progress-circle" :class="getStepClass(index)">
                   <svg
-                    v-if="index < currentProgressIndex"
+                    v-if="isStepComplete(index)"
                     class="h-4 w-4"
                     viewBox="0 0 24 24"
                     fill="none"
@@ -560,8 +565,8 @@ function getBidStatusClass(status: string) {
                 <p
                   class="progress-label"
                   :class="{
-                    'progress-label-complete': index < currentProgressIndex,
-                    'progress-label-current': index === currentProgressIndex
+                  'progress-label-complete': isStepComplete(index),
+                  'progress-label-current': index === currentProgressIndex && !isStepComplete(index)
                   }"
                 >
                   {{ step.label }}
