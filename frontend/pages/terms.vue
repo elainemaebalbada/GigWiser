@@ -172,8 +172,12 @@
 
 <style scoped>
 .legal-page {
+  display: flow-root;
   min-height: 100vh;
-  background: #f8fafc;
+  background:
+    radial-gradient(ellipse at 15% 15%, rgba(59, 130, 246, 0.25), transparent 42%),
+    radial-gradient(ellipse at 85% 85%, rgba(37, 99, 235, 0.22), transparent 45%),
+    linear-gradient(135deg, #101d3b 0%, #172b52 50%, #1e3a6d 100%);
   color: #263247;
   font-family: 'Inter', 'Plus Jakarta Sans', sans-serif;
 }
